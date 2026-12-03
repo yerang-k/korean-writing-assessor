@@ -881,6 +881,11 @@ textarea {
     z-index: 10000;
 }
 
+/* 앱 도우미(💬) 버튼이 보일 때 알림이 버튼에 가리지 않게 위로 올림 */
+body:has(.ahd-btn:not([hidden])) .toast-container {
+    bottom: 88px;
+}
+
 .toast {
     background-color: #ffffff;
     color: #1e293b;
