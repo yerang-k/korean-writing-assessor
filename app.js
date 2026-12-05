@@ -1,7 +1,9 @@
-let state = {
+// 앱 상태의 기본값 (처음 실행·「모든 데이터 초기화」 때 같은 모양으로 만든다)
+function createDefaultState() {
+    return {
     apiKey: '',
     selectedModel: 'gemini-2.5-flash', // Automatically updated based on API key permissions
-    teacherPassword: '1234', // Default password for teacher mode lock
+    teacherPasswordHash: '', // 교사 비밀번호 해시 ('pbkdf2$반복$salt$hash'). 빈 값이면 아직 비밀번호를 정하지 않은 상태
     assignment: {
         title: '',
         passage: '',
@@ -23,14 +25,19 @@ let state = {
     },
     submissions: [], // Accumulated student submissions loaded from Google Sheets
     selectedSubmissionId: null,
-    assignmentLibrary: [] // 저장된 과제 설계 보관함 [{ id, savedAt, assignment, rubrics }]
-};
+    assignmentLibrary: [], // 저장된 과제 설계 보관함 [{ id, savedAt, assignment, rubrics }]
+    sheetReadKey: '' // 제출 현황 전체 조회용 '조회 키' (교사 브라우저에만 보관, 공유 링크에 절대 넣지 않음)
+    };
+}
+let state = createDefaultState();
 
 // --- LocalStorage Logic ---
 const STORAGE_KEYS = {
     API_KEY: 'kwa_api_key',
     SELECTED_MODEL: 'kwa_selected_model',
-    TEACHER_PASSWORD: 'kwa_teacher_password',
+    TEACHER_PASSWORD: 'kwa_teacher_password', // (옛 버전) 평문 비밀번호. 읽어서 해시로 옮긴 뒤 지운다
+    TEACHER_PASSWORD_HASH: 'kwa_teacher_pw_hash',
+    SHEET_READ_KEY: 'kwa_sheet_read_key',
     ASSIGNMENT: 'kwa_assignment',
     RUBRICS: 'kwa_rubrics',
     RESULTS: 'kwa_results',
@@ -44,7 +51,8 @@ const STORAGE_KEYS = {
 function loadStateFromStorage() {
     state.apiKey = localStorage.getItem(STORAGE_KEYS.API_KEY) || '';
     state.selectedModel = localStorage.getItem(STORAGE_KEYS.SELECTED_MODEL) || 'gemini-2.5-flash';
-    state.teacherPassword = localStorage.getItem(STORAGE_KEYS.TEACHER_PASSWORD) || '1234';
+    state.teacherPasswordHash = localStorage.getItem(STORAGE_KEYS.TEACHER_PASSWORD_HASH) || '';
+    state.sheetReadKey = localStorage.getItem(STORAGE_KEYS.SHEET_READ_KEY) || '';
     state.sheetUrl = localStorage.getItem(STORAGE_KEYS.SHEET_URL) || '';
     state.proxyUrl = localStorage.getItem(STORAGE_KEYS.PROXY_URL) || '';
     state.proxyToken = localStorage.getItem(STORAGE_KEYS.PROXY_TOKEN) || '';
@@ -81,7 +89,10 @@ function loadStateFromStorage() {
 function saveStateToStorage() {
     localStorage.setItem(STORAGE_KEYS.API_KEY, state.apiKey);
     localStorage.setItem(STORAGE_KEYS.SELECTED_MODEL, state.selectedModel);
-    localStorage.setItem(STORAGE_KEYS.TEACHER_PASSWORD, state.teacherPassword);
+    // 비밀번호 해시는 값이 있을 때만 쓴다 (다른 탭에서 정한 비밀번호를 빈 값으로 덮어쓰지 않도록)
+    if (state.teacherPasswordHash) {
+        localStorage.setItem(STORAGE_KEYS.TEACHER_PASSWORD_HASH, state.teacherPasswordHash);
+    }
     localStorage.setItem(STORAGE_KEYS.ASSIGNMENT, JSON.stringify(state.assignment));
     localStorage.setItem(STORAGE_KEYS.RUBRICS, JSON.stringify(state.rubrics));
     localStorage.setItem(STORAGE_KEYS.RESULTS, JSON.stringify(state.results));
@@ -372,26 +383,13 @@ function setupTabs() {
         item.addEventListener('click', (e) => {
             const targetTab = item.getAttribute('data-tab');
             
-            // 2단계 비밀번호 체크: 교사용(config, teacher, submissions) 탭 진입 시
-            if (targetTab === 'config' || targetTab === 'teacher' || targetTab === 'submissions') {
-                const isVerified = sessionStorage.getItem('kwa_is_teacher') === 'true';
-                
-                // 비밀번호가 설정되어 있고 인증이 안 된 경우에만 창 표시
-                if (state.teacherPassword && !isVerified) {
-                    const passwordAttempt = prompt('교사 인증 비밀번호를 입력해 주세요:');
-                    
-                    if (passwordAttempt === state.teacherPassword) {
-                        sessionStorage.setItem('kwa_is_teacher', 'true');
-                        showToast('인증되었습니다.', 'success');
-                    } else {
-                        if (passwordAttempt !== null) {
-                            showToast('비밀번호가 올바르지 않습니다.', 'error');
-                        }
-                        // 이벤트 기본 동작 중단
-                        e.preventDefault();
-                        e.stopPropagation();
-                        return;
-                    }
+            // 교사용 탭(설정, 교사 모드, 제출 현황, 사용 설명서)은 잠금을 푼 경우에만 이동
+            if (targetTab === 'config' || targetTab === 'teacher' || targetTab === 'submissions' || targetTab === 'guide') {
+                if (!isTeacherUnlocked()) {
+                    showTeacherLock();
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
                 }
             }
             
@@ -485,14 +483,14 @@ function setupApiKeyHandlers() {
     btnReset.addEventListener('click', () => {
         if (confirm('모든 설정, 루브릭 및 학생 평가 결과 목록이 삭제됩니다. 정말 삭제하시겠습니까?')) {
             localStorage.clear();
-            state = {
-                apiKey: '',
-                assignment: { title: '', passage: '', topic: '', minChar: 400, maxChar: 800 },
-                rubrics: [],
-                results: [],
-                currentResultId: null
-            };
+            // 모든 항목을 기본값으로 되돌린다 (교사 비밀번호도 지워지므로 다시 정하게 됨)
+            state = createDefaultState();
+            setTeacherUnlocked(false);
             keyInput.value = '';
+            ['sheet-url-input', 'sheet-read-key-input', 'proxy-url-input', 'proxy-token-input', 'teacher-password-input'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.value = '';
+            });
             document.getElementById('assignment-title').value = '';
             document.getElementById('assignment-passage').value = '';
             document.getElementById('assignment-topic').value = '';
@@ -502,6 +500,7 @@ function setupApiKeyHandlers() {
             updateApiStatusIndicator();
             renderRubricList();
             showToast('모든 데이터가 초기화되었습니다.', 'info');
+            if (isTeacherModeUrl()) showTeacherLock(); // 새 교사 비밀번호를 정하는 화면
         }
     });
 }
@@ -1536,7 +1535,161 @@ function setupTeacherGotoDropdown() {
     });
 }
 
-// 교사 비밀번호 관리 핸들러
+// --- 교사 화면 잠금 (비밀번호는 해시로만 저장) ---
+const TEACHER_UNLOCK_KEY = 'kwa_teacher_unlocked'; // 이 탭에서 잠금을 푼 상태 (sessionStorage, 탭을 닫으면 사라짐)
+const LEGACY_DEFAULT_PASSWORD = '1234'; // 옛 버전의 기본값. 이 값으로는 들어갈 수 없고 새 비밀번호를 정해야 함
+const PW_ITERATIONS = 150000;
+const PW_MIN_LENGTH = 4;
+
+function isTeacherModeUrl() {
+    return new URLSearchParams(window.location.search).get('mode') === 'teacher';
+}
+
+function bytesToHex(bytes) {
+    return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytes(hex) {
+    const out = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+    return out;
+}
+
+async function derivePasswordHash(password, saltHex, iterations) {
+    if (!window.crypto || !window.crypto.subtle) {
+        throw new Error('이 브라우저에서는 비밀번호 기능을 쓸 수 없습니다. https 주소에서 최신 크롬·엣지로 열어 주세요.');
+    }
+    const keyMaterial = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits(
+        { name: 'PBKDF2', hash: 'SHA-256', salt: hexToBytes(saltHex), iterations: iterations },
+        keyMaterial, 256
+    );
+    return bytesToHex(new Uint8Array(bits));
+}
+
+async function makePasswordHash(password) {
+    const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+    const hash = await derivePasswordHash(password, salt, PW_ITERATIONS);
+    return `pbkdf2$${PW_ITERATIONS}$${salt}$${hash}`;
+}
+
+async function verifyTeacherPassword(password, stored) {
+    const parts = String(stored || '').split('$');
+    if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
+    const hash = await derivePasswordHash(password, parts[2], parseInt(parts[1], 10));
+    return hash === parts[3];
+}
+
+function isTeacherUnlocked() {
+    if (!state.teacherPasswordHash) return false;
+    try { return sessionStorage.getItem(TEACHER_UNLOCK_KEY) === 'true'; } catch (e) { return false; }
+}
+
+function setTeacherUnlocked(on) {
+    try {
+        if (on) sessionStorage.setItem(TEACHER_UNLOCK_KEY, 'true');
+        else sessionStorage.removeItem(TEACHER_UNLOCK_KEY);
+    } catch (e) { /* sessionStorage 사용 불가 시 무시 */ }
+}
+
+// 새 비밀번호 검사 (통과하면 빈 문자열, 아니면 안내 문구)
+function validateNewTeacherPassword(pw, pw2) {
+    if (!pw || pw.length < PW_MIN_LENGTH) return `비밀번호는 ${PW_MIN_LENGTH}자 이상으로 정해 주세요.`;
+    if (pw === LEGACY_DEFAULT_PASSWORD) return '예전 기본 비밀번호(1234)는 쓸 수 없습니다. 다른 비밀번호를 정해 주세요.';
+    if (pw2 !== undefined && pw !== pw2) return '두 칸에 입력한 비밀번호가 서로 다릅니다.';
+    return '';
+}
+
+// 옛 버전이 평문으로 저장해 둔 비밀번호를 해시로 옮기고 평문은 지운다.
+// 옛 기본값(1234)을 쓰던 경우에는 옮기지 않으므로, 다음에 교사 화면을 열 때 새 비밀번호를 정하게 된다.
+async function migrateLegacyTeacherPassword() {
+    let legacy = null;
+    try { legacy = localStorage.getItem(STORAGE_KEYS.TEACHER_PASSWORD); } catch (e) { return; }
+    if (legacy === null) return;
+    if (!state.teacherPasswordHash && legacy && legacy !== LEGACY_DEFAULT_PASSWORD) {
+        try {
+            state.teacherPasswordHash = await makePasswordHash(legacy);
+            localStorage.setItem(STORAGE_KEYS.TEACHER_PASSWORD_HASH, state.teacherPasswordHash);
+        } catch (e) {
+            console.error('Failed to migrate teacher password:', e);
+            return; // 해시를 만들 수 없으면 옛 값을 지우지 않는다
+        }
+    }
+    localStorage.removeItem(STORAGE_KEYS.TEACHER_PASSWORD);
+}
+
+// 잠금 화면 표시: 비밀번호가 없으면 '처음 정하기', 있으면 '입력해서 들어가기'
+function showTeacherLock() {
+    const overlay = document.getElementById('teacher-lock-overlay');
+    if (!overlay) return;
+    const isSetup = !state.teacherPasswordHash;
+    document.getElementById('teacher-lock-title').textContent = isSetup ? '교사 비밀번호 정하기' : '교사 화면 잠금';
+    document.getElementById('teacher-lock-desc').textContent = isSetup
+        ? '이 브라우저에는 아직 교사 비밀번호가 없습니다(또는 예전 기본 비밀번호를 쓰고 있었습니다). 교사 화면을 잠글 비밀번호를 새로 정해 주세요. 다음부터는 교사 화면을 열 때마다 이 비밀번호를 묻습니다.'
+        : '설정·과제 설계·제출 현황은 교사만 볼 수 있습니다. 교사 비밀번호를 입력해 주세요.';
+    const pw = document.getElementById('teacher-lock-pw');
+    const pw2 = document.getElementById('teacher-lock-pw2');
+    pw.value = '';
+    pw2.value = '';
+    pw.placeholder = isSetup ? `새 비밀번호 (${PW_MIN_LENGTH}자 이상)` : '교사 비밀번호';
+    pw.autocomplete = isSetup ? 'new-password' : 'current-password';
+    pw2.style.display = isSetup ? '' : 'none';
+    document.getElementById('teacher-lock-submit').textContent = isSetup ? '비밀번호 정하고 들어가기' : '들어가기';
+    document.getElementById('teacher-lock-error').textContent = '';
+    overlay.dataset.mode = isSetup ? 'setup' : 'unlock';
+    overlay.style.display = 'flex';
+    const app = document.querySelector('.app-container');
+    if (app) app.inert = true;
+    setTimeout(() => pw.focus(), 0);
+}
+
+function hideTeacherLock() {
+    const overlay = document.getElementById('teacher-lock-overlay');
+    if (overlay) overlay.style.display = 'none';
+    const app = document.querySelector('.app-container');
+    if (app) app.inert = false;
+}
+
+function setupTeacherLockHandlers() {
+    const form = document.getElementById('teacher-lock-form');
+    if (!form) return;
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const overlay = document.getElementById('teacher-lock-overlay');
+        const pw = document.getElementById('teacher-lock-pw').value;
+        const pw2 = document.getElementById('teacher-lock-pw2').value;
+        const errorEl = document.getElementById('teacher-lock-error');
+        const btn = document.getElementById('teacher-lock-submit');
+        errorEl.textContent = '';
+        btn.disabled = true;
+        try {
+            if (overlay.dataset.mode === 'setup') {
+                const msg = validateNewTeacherPassword(pw, pw2);
+                if (msg) { errorEl.textContent = msg; return; }
+                state.teacherPasswordHash = await makePasswordHash(pw);
+                localStorage.setItem(STORAGE_KEYS.TEACHER_PASSWORD_HASH, state.teacherPasswordHash);
+                setTeacherUnlocked(true);
+                hideTeacherLock();
+                showToast('교사 비밀번호가 저장되었습니다. 비밀번호를 잊지 않도록 따로 적어 두세요.', 'success');
+            } else {
+                if (await verifyTeacherPassword(pw, state.teacherPasswordHash)) {
+                    setTeacherUnlocked(true);
+                    hideTeacherLock();
+                    showToast('인증되었습니다.', 'success');
+                } else {
+                    errorEl.textContent = '비밀번호가 올바르지 않습니다.';
+                    document.getElementById('teacher-lock-pw').select();
+                }
+            }
+        } catch (err) {
+            errorEl.textContent = err.message || '비밀번호를 처리하지 못했습니다.';
+        } finally {
+            btn.disabled = false;
+        }
+    });
+}
+
+// 교사 비밀번호 관리 핸들러 (설정 화면의 '비밀번호 변경')
 function setupTeacherPasswordHandlers() {
     const pwInput = document.getElementById('teacher-password-input');
     const btnToggle = document.getElementById('btn-toggle-password-visibility');
@@ -1544,8 +1697,8 @@ function setupTeacherPasswordHandlers() {
     
     if (!pwInput || !btnToggle || !btnSave) return;
     
-    // UI에 기존 저장된 패스워드 표시
-    pwInput.value = state.teacherPassword;
+    // 저장된 비밀번호는 해시로만 보관하므로 화면에 다시 표시하지 않음
+    pwInput.value = '';
     
     // 비밀번호 보이기/숨기기 토글
     btnToggle.addEventListener('click', () => {
@@ -1561,16 +1714,22 @@ function setupTeacherPasswordHandlers() {
     });
     
     // 비밀번호 저장
-    btnSave.addEventListener('click', () => {
+    btnSave.addEventListener('click', async () => {
+        if (!isTeacherUnlocked()) { showTeacherLock(); return; }
         const newPw = pwInput.value.trim();
-        if (!newPw) {
-            showToast('비밀번호를 입력해 주세요.', 'error');
+        const msg = validateNewTeacherPassword(newPw);
+        if (msg) {
+            showToast(msg, 'error');
             return;
         }
-        
-        state.teacherPassword = newPw;
-        saveStateToStorage();
-        showToast('교사 비밀번호가 성공적으로 저장되었습니다!', 'success');
+        try {
+            state.teacherPasswordHash = await makePasswordHash(newPw);
+            localStorage.setItem(STORAGE_KEYS.TEACHER_PASSWORD_HASH, state.teacherPasswordHash);
+            pwInput.value = '';
+            showToast('교사 비밀번호가 변경되었습니다!', 'success');
+        } catch (err) {
+            showToast(err.message || '비밀번호를 저장하지 못했습니다.', 'error');
+        }
     });
 }
 
@@ -1756,7 +1915,7 @@ function setupShareLinkHandlers() {
             assignment: state.assignment,
             rubrics: state.rubrics,
             includeApiKey: checkApiKey.checked,
-            sheetUrl: state.sheetUrl,
+            sheetUrl: state.sheetUrl, // 제출·1회 제출 확인용 주소만 전달 (조회 키 sheetReadKey는 절대 넣지 않음)
             selectedModel: state.selectedModel // 교사가 검증한 작동 모델을 학생에게 전달
         };
         
@@ -1961,6 +2120,10 @@ function loadSubmissionsFromGoogleSheets() {
             updateAssignmentFilterOptions();
             renderSubmissionsList();
             showToast('제출 현황이 최신 정보로 갱신되었습니다.', 'success');
+        } else if (data && data.code === 'NO_READ_KEY') {
+            showToast('Apps Script에 조회 키(READ_KEY)가 아직 없습니다. 스크립트 속성에 READ_KEY를 추가해 주세요. (사용 설명서 참고)', 'error');
+        } else if (data && data.code === 'BAD_READ_KEY') {
+            showToast('조회 키가 맞지 않습니다. 설정 & API 탭의 「조회 키」를 Apps Script의 READ_KEY와 똑같이 입력해 주세요.', 'error');
         } else if (data && data.error) {
             showToast(`데이터 불러오기 실패: ${data.error}`, 'error');
         } else {
@@ -1974,8 +2137,12 @@ function loadSubmissionsFromGoogleSheets() {
     timer = setTimeout(() => fail('시간 초과'), 15000);
     script.onerror = () => fail('스크립트 로드 오류');
 
+    // 전체 제출 기록 조회는 교사만: 이 브라우저에 보관된 조회 키를 함께 보낸다
+    // (옛 버전 Apps Script는 key를 무시하고 그대로 응답하므로 재배포 전에도 동작)
+    const params = new URLSearchParams({ action: 'list', callback: callbackName, t: String(Date.now()) });
+    if (state.sheetReadKey) params.set('key', state.sheetReadKey);
     const sep = state.sheetUrl.includes('?') ? '&' : '?';
-    script.src = `${state.sheetUrl}${sep}callback=${callbackName}&t=${Date.now()}`;
+    script.src = `${state.sheetUrl}${sep}${params.toString()}`;
     document.body.appendChild(script);
 }
 
@@ -2447,10 +2614,12 @@ function setupSubmissionsDashboardHandlers() {
     const searchStudent = document.getElementById('search-student');
     const btnSaveSheet = document.getElementById('btn-save-sheet-url');
     const sheetInput = document.getElementById('sheet-url-input');
+    const readKeyInput = document.getElementById('sheet-read-key-input');
     const btnCopyScript = document.getElementById('btn-copy-apps-script');
     
     // 설정값 연동 로드
     if (sheetInput) sheetInput.value = state.sheetUrl || '';
+    if (readKeyInput) readKeyInput.value = state.sheetReadKey || '';
     
     // 구글 스프레드시트 설정 저장
     if (btnSaveSheet && sheetInput) {
@@ -2458,7 +2627,12 @@ function setupSubmissionsDashboardHandlers() {
             const url = sheetInput.value.trim();
             state.sheetUrl = url;
             saveStateToStorage();
-            showToast('구글 스프레드시트 연동 주소가 저장되었습니다.', 'success');
+            // 조회 키는 이 브라우저에만 보관 (공유 링크에는 들어가지 않음)
+            if (readKeyInput) {
+                state.sheetReadKey = readKeyInput.value.trim();
+                localStorage.setItem(STORAGE_KEYS.SHEET_READ_KEY, state.sheetReadKey);
+            }
+            showToast('구글 스프레드시트 연동 설정이 저장되었습니다.', 'success');
         });
     }
     
@@ -2504,9 +2678,13 @@ function setupSubmissionsDashboardHandlers() {
 }
 
 // --- App Initialization ---
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
     // Load local storage states
     loadStateFromStorage();
+
+    // 교사용 주소면 잠금을 풀기 전까지 화면을 가린다 (다른 화면이 그려지기 전에 먼저)
+    setupTeacherLockHandlers();
+    if (isTeacherModeUrl() && !isTeacherUnlocked()) showTeacherLock();
     
     // Check url data parameters and apply if present
     checkAndLoadSharedData();
@@ -2538,4 +2716,11 @@ document.addEventListener('DOMContentLoaded', () => {
     setupTeacherGotoDropdown(); // 교사 모드 상단 '학생 화면 바로가기' 드롭다운 연동
     setupAssignmentLibraryHandlers(); // 교사 모드 과제 보관함 연동
     setupProxyHandlers(); // AI 프록시(Cloudflare Worker) 설정 연동
+
+    // 옛 버전의 평문 비밀번호를 해시로 옮긴 뒤, 교사용 주소면 잠금 화면을 다시 결정
+    await migrateLegacyTeacherPassword();
+    if (isTeacherModeUrl()) {
+        if (isTeacherUnlocked()) hideTeacherLock();
+        else showTeacherLock();
+    }
 });

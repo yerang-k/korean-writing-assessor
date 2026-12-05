@@ -14,6 +14,20 @@
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
+    <!-- 교사 화면 잠금 (교사용 주소에서 비밀번호를 확인하기 전까지 화면 전체를 가림) -->
+    <div id="teacher-lock-overlay" class="teacher-lock-overlay" style="display: none;">
+        <div class="teacher-lock-card">
+            <i data-lucide="lock" class="teacher-lock-icon"></i>
+            <h2 id="teacher-lock-title">교사 화면 잠금</h2>
+            <p id="teacher-lock-desc" class="teacher-lock-desc"></p>
+            <form id="teacher-lock-form" autocomplete="off">
+                <input type="password" id="teacher-lock-pw" class="teacher-lock-input" placeholder="교사 비밀번호">
+                <input type="password" id="teacher-lock-pw2" class="teacher-lock-input" placeholder="같은 비밀번호를 한 번 더" autocomplete="new-password" style="display: none;">
+                <p id="teacher-lock-error" class="teacher-lock-error" role="alert"></p>
+                <button type="submit" id="teacher-lock-submit" class="btn btn-primary teacher-lock-submit">들어가기</button>
+            </form>
+        </div>
+    </div>
     <div class="app-container">
         <!-- Sidebar Navigation -->
         <aside class="sidebar">
@@ -110,12 +124,12 @@
                         </div>
                         <div class="card-body">
                             <p class="description">
-                                학생들이 교사 모드 및 설정 화면에 오접속하지 않도록 비밀번호를 설정합니다. (기본값: 1234)
+                                교사 화면(설정·과제 설계·제출 현황)을 잠그는 비밀번호입니다. 처음 교사 화면을 열 때 정한 비밀번호를 여기서 바꿀 수 있습니다. (비밀번호는 암호화(해시)되어 저장되며 다시 볼 수 없습니다.)
                             </p>
                             <div class="form-group">
-                                <label for="teacher-password-input">교사 비밀번호</label>
+                                <label for="teacher-password-input">새 교사 비밀번호</label>
                                 <div class="input-with-action">
-                                    <input type="password" id="teacher-password-input" placeholder="비밀번호를 입력하세요">
+                                    <input type="password" id="teacher-password-input" placeholder="새 비밀번호 (4자 이상)" autocomplete="new-password">
                                     <button id="btn-toggle-password-visibility" class="btn btn-icon-only" title="보이기/숨기기">
                                         <i data-lucide="eye"></i>
                                     </button>
@@ -123,7 +137,7 @@
                             </div>
                             <div class="action-row">
                                 <button id="btn-save-teacher-password" class="btn btn-primary">
-                                    <i data-lucide="save"></i> 비밀번호 저장
+                                    <i data-lucide="save"></i> 비밀번호 변경
                                 </button>
                             </div>
                         </div>
@@ -334,6 +348,14 @@ function json(obj, status, cors) {
                                 </div>
                             </div>
                             
+                            <div class="form-group">
+                                <label for="sheet-read-key-input">조회 키 (교사 전용 · '제출 현황' 보기용)</label>
+                                <div class="input-with-action">
+                                    <input type="password" id="sheet-read-key-input" placeholder="Apps Script 스크립트 속성 READ_KEY에 넣은 값" autocomplete="off" style="padding: 8px 12px; border-radius: var(--radius-md); border: 1px solid var(--border-color); width: 100%;">
+                                </div>
+                                <p class="description" style="margin-top: 6px; font-size: 0.8rem;">이 키는 이 브라우저에만 저장되며 학생 공유 링크에는 들어가지 않습니다. 학생은 키 없이 제출만 할 수 있습니다.</p>
+                            </div>
+
                             <div class="action-row" style="margin-bottom: 16px;">
                                 <button id="btn-save-sheet-url" class="btn btn-primary">
                                     <i data-lucide="save"></i> 연동 설정 저장
@@ -353,7 +375,7 @@ function json(obj, status, cors) {
                                             </code>
                                         </li>
                                         <li style="margin-top: 8px;">상단 메뉴에서 <strong>[확장 프로그램]</strong> &rarr; <strong>[Apps Script]</strong>를 클릭합니다.</li>
-                                        <li style="margin-top: 8px;">기존 코드를 모두 지우고 <strong>아래의 Apps Script 코드</strong>를 복사해서 붙여넣습니다.</li>
+                                        <li style="margin-top: 8px;">기존 코드를 모두 지우고 <strong>아래의 Apps Script 코드</strong>를 복사해서 붙여넣고 저장합니다.</li>
                                     </ol>
                                     
                                     <div class="code-copy-container" style="position: relative; margin-bottom: 12px;">
@@ -397,12 +419,21 @@ function doPost(e) {
   }
 }
 
-// 조회: action=check 이면 중복 제출 여부, 아니면 모든 과제 탭을 합쳐서 반환
+// 조회
+// - action=check : 그 학생 한 명이 그 과제를 이미 냈는지 예/아니오(exists)만 알려 줌 (학생용, 키 필요 없음)
+// - 그 밖의 조회 : 모든 제출 기록 (교사용). 스크립트 속성 READ_KEY와 같은 조회 키(key)가 있어야 함
 function doGet(e) {
   try {
     var p = (e && e.parameter) ? e.parameter : {};
     if (p.action === 'check') {
       return respond({ exists: hasSubmitted(p) }, e);
+    }
+    var readKey = PropertiesService.getScriptProperties().getProperty('READ_KEY');
+    if (!readKey) {
+      return respond({ error: '조회 키(READ_KEY)가 설정되지 않아 전체 조회를 거부했습니다.', code: 'NO_READ_KEY' }, e);
+    }
+    if (String(p.key || '') !== readKey) {
+      return respond({ error: '조회 키가 올바르지 않습니다.', code: 'BAD_READ_KEY' }, e);
     }
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheets = ss.getSheets();
@@ -466,11 +497,17 @@ function respond(obj, e) {
                                     </div>
                                     
                                     <ol start="4" style="padding-left: 20px;">
-                                        <li>우측 상단의 <strong>[배포]</strong> &rarr; <strong>[새 배포]</strong>를 클릭합니다.</li>
+                                        <li><strong>조회 키 정하기</strong>: Apps Script 왼쪽의 <strong>[프로젝트 설정](톱니바퀴)</strong> &rarr; 맨 아래 <strong>[스크립트 속성]</strong> &rarr; <strong>[스크립트 속성 추가]</strong>에서 속성 이름은 <code>READ_KEY</code>, 값은 선생님만 아는 긴 문구(예: 다른 곳에 쓰지 않는 12자 이상)를 넣고 저장합니다. 이 키가 없으면 '제출 현황'을 볼 수 없습니다.</li>
+                                        <li style="margin-top: 4px;">우측 상단의 <strong>[배포]</strong> &rarr; <strong>[새 배포]</strong>를 클릭합니다.</li>
                                         <li style="margin-top: 4px;">유형 선택(톱니바퀴)에서 <strong>[웹 앱]</strong>을 선택합니다.</li>
                                         <li style="margin-top: 4px;"><strong>액세스할 수 있는 사용자</strong>를 반드시 <strong>[모든 사용자(Anyone)]</strong>로 설정한 후 배포합니다.</li>
-                                        <li style="margin-top: 4px;">권한 승인 과정을 거치면 발급되는 <strong>웹 앱 URL</strong>을 복사하여 위의 입력창에 붙여넣고 저장해 주세요!</li>
+                                        <li style="margin-top: 4px;">권한 승인 과정을 거치면 발급되는 <strong>웹 앱 URL</strong>과 4번에서 정한 <strong>조회 키</strong>를 위의 입력창에 넣고 저장해 주세요!</li>
                                     </ol>
+                                    <div class="guide-note warn" style="margin-top: 8px;">
+                                        ⚠️ <strong>이미 연동해 쓰고 있다면</strong>: 위 코드로 Apps Script 코드를 바꾸고, 4번처럼 <code>READ_KEY</code>를 추가한 뒤
+                                        <strong>[배포] &rarr; [배포 관리] &rarr; 연필(수정) &rarr; 버전: [새 버전] &rarr; [배포]</strong>를 눌러 주세요. (웹 앱 URL은 그대로입니다.)
+                                        새 버전으로 바꾸기 전에는 웹 앱 주소만 알면 누구나 전체 제출 기록을 볼 수 있습니다.
+                                    </div>
                                 </div>
                             </details>
                         </div>
@@ -1069,7 +1106,7 @@ function respond(obj, e) {
                         <div class="card-body">
                             <ul class="guide-list">
                                 <li><strong>Gemini API Key 등록</strong> — [설정 & API] 탭에서 <em>'API Key 무료 발급받기'</em> 를 눌러 Google AI Studio에서 키를 만든 뒤, 입력하고 <strong>저장 및 검증</strong>을 누릅니다. 사용 가능한 AI 모델이 자동으로 선택됩니다.</li>
-                                <li><strong>교사 비밀번호 설정</strong> — 학생이 교사 화면에 들어오지 못하도록 잠급니다. (기본값 <code>1234</code>)</li>
+                                <li><strong>교사 비밀번호 정하기</strong> — 교사용 주소를 이 브라우저에서 처음 열면 비밀번호를 정하는 화면이 나옵니다. 정한 뒤부터는 교사 화면을 열 때마다 비밀번호를 묻습니다. (기본 비밀번호는 없습니다. 바꾸려면 [설정 & API]의 '교사 비밀번호 설정')</li>
                                 <li><strong>구글 시트 연동 (선택)</strong> — 학생별 기록을 계속 쌓으려면 연동하세요. 같은 탭의 <em>'연동 방법 보기'</em> 안내를 그대로 따라 하면 됩니다.</li>
                             </ul>
                             <div class="guide-note">
@@ -1276,7 +1313,7 @@ function respond(obj, e) {
                                     (사용할 AI 모델은 앱이 자동으로 골라 쓰므로 따로 지정하지 않으셔도 됩니다.)</p>
 
                                 <p class="q">Q. "제출 내역 로드 실패"가 뜹니다.</p>
-                                <p class="a">A. Apps Script 배포 설정을 확인하세요. ① <strong>액세스: 모든 사용자</strong> ② 주소가 <code>/exec</code> 로 끝남 ③ 코드를 고쳤다면 <strong>배포 관리 → 새 버전</strong>으로 다시 배포.</p>
+                                <p class="a">A. Apps Script 배포 설정을 확인하세요. ① <strong>액세스: 모든 사용자</strong> ② 주소가 <code>/exec</code> 로 끝남 ③ 코드를 고쳤다면 <strong>배포 관리 → 새 버전</strong>으로 다시 배포. '조회 키' 관련 안내가 뜨면 Apps Script의 <strong>스크립트 속성 <code>READ_KEY</code></strong>와 [설정 &amp; API]의 <strong>조회 키</strong>가 똑같은지 확인하세요.</p>
 
                                 <p class="q">Q. 학생이 다른 기기로 접속하면 자기 기록을 볼 수 있나요?</p>
                                 <p class="a">A. 학생 화면의 과거 기록은 그 브라우저에만 남아 보이지 않습니다. 다만 제출한 내용은 <strong>선생님 시트에 안전하게 저장</strong>되어 있습니다. 학생에게는 제출 직후 <strong>다운로드</strong>로 사본을 받아두게 하세요.</p>
@@ -1285,7 +1322,7 @@ function respond(obj, e) {
                                 <p class="a">A. [교사 모드]에서 <strong>'중복 제출 허용'</strong> 체크를 해제하세요. 이미 제출한 학생은 다시 제출할 수 없습니다. (구글 시트 연동 시 다른 기기로 바꿔도 차단됩니다.)</p>
 
                                 <p class="q">Q. 다른 선생님께 어떻게 알려주나요?</p>
-                                <p class="a">A. 앱 주소 뒤에 <code>?mode=teacher</code> 를 붙인 <strong>교사용 주소</strong>와 <strong>교사 비밀번호</strong>를 함께 전달해 주세요.
+                                <p class="a">A. 앱 주소 뒤에 <code>?mode=teacher</code> 를 붙인 <strong>교사용 주소</strong>를 전달해 주세요. 교사 비밀번호는 브라우저마다 따로이므로, 그 선생님이 처음 열 때 <strong>자기 비밀번호를 새로 정하게</strong> 됩니다.
                                     각 선생님이 <strong>자기 API Key와 구글 시트</strong>를 등록해 쓰시면 되고, 설정 방법은 지금 보고 계신 <strong>[사용 설명서]</strong> 탭에 모두 정리되어 있습니다.</p>
                             </div>
                         </div>
