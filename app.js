@@ -104,7 +104,7 @@ function saveStateToStorage() {
 }
 
 // --- Toast / Notification System ---
-function showToast(message, type = 'info') {
+function showToast(message, type = 'info', duration = 3000) {
     const container = document.getElementById('toast-container');
     const toast = document.createElement('div');
     toast.className = `toast ${type}`;
@@ -125,7 +125,7 @@ function showToast(message, type = 'info') {
     setTimeout(() => {
         toast.style.animation = 'slideIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) reverse';
         setTimeout(() => toast.remove(), 300);
-    }, 3000);
+    }, duration);
 }
 
 // --- Loading Overlay Controller ---
@@ -2018,16 +2018,42 @@ async function sendDataToGoogleSheets(result, studentText) {
         studentText: result.studentText
     };
     
+    // no-cors 전송은 응답 내용을 읽을 수 없어 '저장되었다'고 단정할 수 없음.
+    // 그래서 전송 전·후에 기존 1회 제출 확인(JSONP action=check)으로 실제 반영 여부를 확인함.
+    // (이미 낸 기록이 있던 학생은 새 기록인지 구분할 수 없으므로 '전송함'까지만 안내)
+    const existedBefore = await querySubmissionExists();
+
     try {
         await fetch(state.sheetUrl, {
             method: 'POST',
             body: JSON.stringify(postData),
             mode: 'no-cors' // CORS 리다이렉트 예외 무시 전송 보장
         });
-        showToast('과제가 구글 스프레드시트에 제출되었습니다.', 'success');
     } catch (err) {
         console.error('Failed to submit writing to Google Sheet:', err);
+        clearLocalSubmissionFlag();
+        showToast('제출 전송에 실패했습니다(네트워크 오류). 인터넷 연결을 확인한 뒤 다시 제출하거나 선생님께 알려 주세요. 채점 결과는 이 화면에 남아 있습니다.', 'error', 8000);
+        return;
     }
+
+    if (existedBefore === false) {
+        const existsAfter = await querySubmissionExists();
+        if (existsAfter === true) {
+            showToast('선생님 스프레드시트에 제출된 것을 확인했습니다.', 'success', 5000);
+            return;
+        }
+        if (existsAfter === false) {
+            clearLocalSubmissionFlag(); // 시트에 없으면 다시 낼 수 있게 함(이미 들어가 있으면 다음 제출 때 시트 확인으로 막힘)
+            showToast('과제를 전송했지만 선생님 스프레드시트에서 아직 확인되지 않았습니다. 선생님께 제출 현황 확인을 부탁드리고, 없으면 다시 제출해 주세요.', 'error', 8000);
+            return;
+        }
+    }
+    showToast('과제를 선생님 스프레드시트로 전송했습니다. 반영 여부는 선생님이 제출 현황에서 확인할 수 있어요.', 'info', 5000);
+}
+
+// 1회 제출 과제에서 전송이 실패·미확인일 때 같은 브라우저 재제출 차단 표시를 지움
+function clearLocalSubmissionFlag() {
+    try { localStorage.removeItem(getSubmissionKey()); } catch (e) {}
 }
 
 // 1회 제출 제한 시 같은 브라우저 재제출을 막기 위한 로컬 키 (과제+학생 식별)
@@ -2039,10 +2065,16 @@ function getSubmissionKey() {
 // 같은 학생이 해당 과제를 이미 제출했는지 스프레드시트에 JSONP로 확인 (1회 제출 제한용).
 // 확인 실패(네트워크/시간초과)는 제출을 막지 않도록 false 처리(fail-open)합니다.
 function checkAlreadySubmitted() {
-    return new Promise((resolve) => {
-        if (!state.sheetUrl) { resolve(false); return; }
+    return querySubmissionExists().then(v => v === true);
+}
 
-        const cb = 'kwaCheck_' + Date.now();
+// 스프레드시트에 이 학생의 이 과제 제출 기록이 있는지 JSONP(action=check)로 확인.
+// true/false = 확인됨, null = 확인할 수 없음(네트워크 오류·시간초과·check를 모르는 옛 Apps Script)
+function querySubmissionExists() {
+    return new Promise((resolve) => {
+        if (!state.sheetUrl) { resolve(null); return; }
+
+        const cb = 'kwaCheck_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
         const script = document.createElement('script');
         let done = false;
         let timer = null;
@@ -2054,9 +2086,9 @@ function checkAlreadySubmitted() {
         };
         const finish = (val) => { if (done) return; done = true; cleanup(); resolve(val); };
 
-        window[cb] = (data) => finish(!!(data && data.exists));
-        timer = setTimeout(() => finish(false), 12000);
-        script.onerror = () => finish(false);
+        window[cb] = (data) => finish(data && typeof data.exists === 'boolean' ? data.exists : null);
+        timer = setTimeout(() => finish(null), 12000);
+        script.onerror = () => finish(null);
 
         const info = state.studentInfo || {};
         const params = new URLSearchParams({
@@ -2257,6 +2289,16 @@ function renderSubmissionsList() {
     });
 }
 
+// 제출 기록의 '평가기준별점수'(예: "내용: 25/30점" 줄들)에서 총 배점을 합산. 읽을 수 없으면 0
+function getSubmissionTotalMax(sub) {
+    let total = 0;
+    String(sub.평가기준별점수 || '').split('\n').forEach(line => {
+        const m = line.match(/(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*점?\s*$/);
+        if (m) total += Number(m[2]);
+    });
+    return total;
+}
+
 // 명단에서 선택한 개별 학생 평가 상세 보기
 function showSubmissionDetail(sub) {
     const emptyPanel = document.getElementById('submission-detail-empty');
@@ -2272,7 +2314,10 @@ function showSubmissionDetail(sub) {
     document.getElementById('sub-detail-student-title').textContent = `${sub.이름 || '-'} (${sub.학년 || '-'} ${sub.반 || '-'} ${sub.번호 || '-'})`;
     document.getElementById('sub-detail-time').textContent = `제출시간: ${sub.제출시간 || '-'}`;
     const achText = sub.성취수준 ? `  ·  성취수준 ${sub.성취수준}` : '';
-    document.getElementById('sub-detail-score').textContent = `${sub.총점 || '0'} / 100${achText}`;
+    const subTotalMax = getSubmissionTotalMax(sub);
+    document.getElementById('sub-detail-score').textContent = subTotalMax > 0
+        ? `${sub.총점 || '0'} / ${subTotalMax}${achText}`
+        : `${sub.총점 || '0'}${achText}`; // 배점을 알 수 없으면 '/ 100'으로 단정하지 않음
     
     // 기준별 상세 점수 파싱
     const scoresList = document.getElementById('sub-detail-scores-list');
