@@ -2724,6 +2724,12 @@ function setupSubmissionsDashboardHandlers() {
 
 // --- App Initialization ---
 document.addEventListener('DOMContentLoaded', async () => {
+    // 아이콘 라이브러리(lucide, 외부 CDN)를 못 불러와도 시작 과정이 멈추지 않게 한다.
+    // (멈추면 교사용 탭을 숨기는 단계까지 가지 못해 학생에게 설정 화면이 보일 수 있음)
+    if (!window.lucide || typeof window.lucide.createIcons !== 'function') {
+        window.lucide = { createIcons: function () {} };
+    }
+
     // Load local storage states
     loadStateFromStorage();
 
@@ -2733,6 +2739,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     
     // Check url data parameters and apply if present
     checkAndLoadSharedData();
+
+    // 학생 주소면 교사용 탭(설정·API 키 등)을 가장 먼저 숨긴다. 아래 단계에서 오류가 나도 설정 화면이 남지 않게.
+    try { checkTeacherModeAndSetupSidebar(); } catch (e) { console.error(e); }
     
     // Initialize icons
     lucide.createIcons();
